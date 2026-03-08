@@ -1,39 +1,107 @@
-# Global configuration
-global:
-  scrape_interval: 5s       # How often Prometheus scrapes metrics from targets
-  evaluation_interval: 5s   # How often Prometheus evaluates rules
+# ═══════════════════════════════════════════════════════════════════════════
+# Prometheus Configuration — SaaS Billing Platform
+# ═══════════════════════════════════════════════════════════════════════════
 
-# Scrape configurations for different targets
+global:
+  scrape_interval:     15s   # How often to scrape targets
+  evaluation_interval: 15s   # How often to evaluate rules
+  scrape_timeout:      10s   # Timeout per scrape
+
+  # Labels added to every time series and alert sent from this instance
+  external_labels:
+    monitor:     'saas-billing-platform'
+    environment: 'docker'
+
+# ─── Alertmanager ─────────────────────────────────────────────────────────
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+            - alertmanager:9093
+      timeout: 10s
+
+# ─── Rule files ───────────────────────────────────────────────────────────
+rule_files:
+  - /etc/prometheus/rules/backend_alerts.yml
+  - /etc/prometheus/rules/jvm_alerts.yml
+  - /etc/prometheus/rules/infra_alerts.yml
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Scrape configs
+# ═══════════════════════════════════════════════════════════════════════════
+
 scrape_configs:
 
-  # Prometheus' own metrics
+  # ─── Prometheus self-monitoring ─────────────────────────────────────────
   - job_name: 'prometheus'
-    scrape_interval: 5s
     static_configs:
-      - targets: ['localhost:9090']   # Prometheus exposes its own metrics here
+      - targets: ['localhost:9090']
+    metrics_path: /metrics
 
-  # Kafka JMX metrics
-  - job_name: "kafka-jmx"
+  # ─── Spring Boot backend instances ──────────────────────────────────────
+  - job_name: 'saas-backend'
+    metrics_path: '/api/actuator/prometheus'
+    scrape_interval: 10s
     static_configs:
-      - targets: ["kafka:7071"]       # JMX exporter port from Kafka container
+      - targets:
+          - 'backend-1:8080'
+          - 'backend-2:8080'
+        labels:
+          application: 'saas-billing-platform'
+          component:   'backend'
+    relabel_configs:
+      # Add instance label from target address
+      - source_labels: [__address__]
+        target_label: instance
+        regex: '([^:]+):.*'
+        replacement: '$1'
 
-  # Kafka Exporter metrics
-  - job_name: "kafka-exporter"
+  # ─── Nginx (requires nginx-prometheus-exporter sidecar) ─────────────────
+  - job_name: 'nginx'
     static_configs:
-      - targets: ["kafka-exporter:9308"]  # Kafka Exporter container metrics
+      - targets: ['nginx-exporter:9113']
+        labels:
+          component: 'gateway'
 
-  # Spring Boot application metrics
-  - job_name: "student-management-app"
-    metrics_path: "/actuator/prometheus"  # Spring Boot Actuator endpoint
+  # ─── PostgreSQL (requires postgres_exporter) ─────────────────────────────
+  - job_name: 'postgres'
     static_configs:
-      - targets: ["student-management-system:8080"]  # Use container name and internal port
+      - targets: ['postgres-exporter:9187']
+        labels:
+          component: 'database'
 
-  # PostgreSQL metrics via Postgres Exporter
-  - job_name: "postgres"
+  # ─── Redis (requires redis_exporter) ─────────────────────────────────────
+  - job_name: 'redis'
     static_configs:
-      - targets: ["postgres-exporter:9187"]   # Postgres Exporter container
+      - targets: ['redis-exporter:9121']
+        labels:
+          component: 'cache'
 
-  # MongoDB metrics via MongoDB Exporter
-  - job_name: "mongodb"
+  # ─── MongoDB (requires mongodb_exporter) ─────────────────────────────────
+  - job_name: 'mongodb'
     static_configs:
-      - targets: ["mongodb-exporter:9216"]   # MongoDB Exporter container
+      - targets: ['mongodb-exporter:9216']
+        labels:
+          component: 'audit-db'
+
+  # ─── Kafka (requires kafka_exporter) ─────────────────────────────────────
+  - job_name: 'kafka'
+    static_configs:
+      - targets: ['kafka-exporter:9308']
+        labels:
+          component: 'message-broker'
+
+  # ─── Node exporter (host metrics) ───────────────────────────────────────
+  - job_name: 'node'
+    static_configs:
+      - targets: ['node-exporter:9100']
+        labels:
+          component: 'host'
+
+  # ─── Grafana self-monitoring ─────────────────────────────────────────────
+  - job_name: 'grafana'
+    static_configs:
+      - targets: ['grafana:3000']
+        labels:
+          component: 'observability'
+    metrics_path: /metrics
